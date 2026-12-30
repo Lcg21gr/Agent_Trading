@@ -1,48 +1,87 @@
+import qr from 'qrcode-terminal';
 import {loadEnvFile} from 'node:process';
-import {fileURLToPath} from 'node:url';
-import {config} from './config.js';
 import {createServer} from './app.js';
-import {TradingService} from './trading.js';
-import {MysqlStore} from './store.js';
+import {createClient, closeClient} from './client.js';
+import {WhatsAppService} from './whatsapp.js';
+import {HostedClient} from './hosted.js';
 
-function reportFailure(error) {
-  const value = error?.code || error?.message || '';
-  const code = /^(CONFIG_[A-Z0-9_]+|DEMO_ONLY|EADDRINUSE|EACCES|EADDRNOTAVAIL)$/.test(value)
-    ? value : 'STARTUP_FAILED';
-  console.error(JSON.stringify({event: 'api_start_failed', code}));
-  process.exitCode = 1;
+process.umask(0o077);
+try { loadEnvFile(new URL('../.env', import.meta.url)); }
+catch (error) { if (error.code !== 'ENOENT') throw error; }
+const port = Number(process.env.PORT || 3100);
+const keyHashes = process.env.WA_KEY_HASHES;
+const hosted = keyHashes !== undefined;
+const host = hosted ? '0.0.0.0' : '127.0.0.1';
+const client = hosted ? new HostedClient() : createClient();
+const service = new WhatsAppService(client);
+let server;
+let stopping = false;
+
+async function stop(exitCode) {
+  if (stopping) return;
+  stopping = true;
+  process.exitCode = exitCode;
+  setTimeout(() => process.exit(1), 15000).unref();
+  if (server?.listening) await new Promise(resolve => server.close(resolve));
+  await closeClient(client).catch(() => { process.exitCode = 1; });
 }
 
-let store;
-let service;
-try {
-  // A hosting loader can import this entry instead of invoking `npm start`.
-  // Load .env explicitly and preserve variables already supplied by the host.
-  try { loadEnvFile(fileURLToPath(new URL('../.env', import.meta.url))); }
-  catch (error) { if (error.code !== 'ENOENT') throw error; }
+function clearPairingScreen() {
+  if (process.stdout.isTTY) process.stdout.write('\x1b[2J\x1b[3J\x1b[H');
+}
 
-  const cfg = config();
-  store = cfg.database ? new MysqlStore(cfg) : null;
-  service = new TradingService(cfg, {store});
-  const server = createServer(cfg, service);
-  server.once('error', (error) => {
-    reportFailure(error);
-    service.close();
-    store?.close().catch(() => {});
-  });
-  server.listen(cfg.port, cfg.host, () => {
-    console.log(JSON.stringify({event: 'api_listening', environment: 'demo', tradingEnabled: cfg.tradingEnabled}));
-  });
-  for (const signal of ['SIGTERM', 'SIGINT']) process.once(signal, () => {
-    server.close(async () => {
-      service.close();
-      try { await store?.close(); process.exit(0); }
-      catch { console.error(JSON.stringify({event: 'api_shutdown_failed'})); process.exit(1); }
+client.on('qr', value => {
+  if (hosted) return;
+  if (process.stdout.isTTY) {
+    clearPairingScreen();
+    console.log('WhatsApp → Dispositivos vinculados → Vincular un dispositivo');
+    console.log('Escanea este QR en privado. Se actualiza automáticamente.\n');
+    qr.generate(value, {small: true}, image => {
+      // Los bloques representan módulos blancos incluso en una terminal de tema claro.
+      for (const line of image.split('\n')) console.log('\x1b[97;40m' + line + '\x1b[0m');
     });
-    setTimeout(() => process.exit(1), 90000).unref();
+  } else {
+    console.warn('Vinculación pendiente. Ejecuta npm start en una terminal interactiva para ver el QR.');
+  }
+});
+client.on('authenticated', () => {
+  clearPairingScreen();
+  console.log('Cuenta vinculada. Sincronizando WhatsApp…');
+});
+client.on('ready', () => console.log(hosted ? 'WhatsApp listo.' :
+  'WhatsApp listo en http://127.0.0.1:' + port + '. Mantén esta ventana abierta.'));
+client.on('auth_failure', () => console.error('Fallo de autenticación. Reinicia para vincular de nuevo.'));
+client.on('disconnected', () => console.warn('WhatsApp desconectado. Revisa la sesión y reinicia si es necesario.'));
+
+try {
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('INVALID_PORT');
+  server = createServer({apiKey: process.env.API_KEY, keyHashes, service});
+  server.on('error', () => {
+    console.error('No se pudo iniciar el servidor. Revisa el puerto.');
+    void stop(1);
   });
-} catch (error) {
-  reportFailure(error);
-  service?.close();
-  store?.close().catch(() => {});
+  for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) {
+    process.once(signal, () => void stop(0));
+  }
+  server.listen(port, host, async () => {
+    console.log(hosted ? 'API de WhatsApp iniciada en modo servidor.' : 'API en http://127.0.0.1:' + port);
+    try {
+      await client.initialize();
+      client.pupBrowser?.once('disconnected', () => { service.status = 'disconnected'; });
+      if (stopping) await closeClient(client);
+    } catch (error) {
+      if (!stopping) {
+        service.status = 'failed';
+        if (hosted) {
+          console.error('Error al iniciar la sesión en el servidor.', error.code || error.name);
+        } else {
+          console.error('No se pudo iniciar WhatsApp Web. Revisa Chrome, CHROME_PATH, la conexión y el perfil.');
+          await stop(1);
+        }
+      }
+    }
+  });
+} catch {
+  console.error('Revisa PORT y las claves de acceso. En modo servidor configura WA_KEY_HASHES.');
+  process.exitCode = 1;
 }

@@ -13,3 +13,8 @@ coverage/
 postman/reports/
 postman/.dependencies/
 *.ndjson
+.wwebjs_auth/
+.wwebjs_cache/
+.whatsapp-api/
+*.sqlite*
+*.postman_environment.json

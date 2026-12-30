@@ -1,0 +1,25 @@
+{
+  "$kind": "http-request",
+  "url": "{{baseUrl}}/v1/qr",
+  "method": "GET",
+  "order": 1500,
+  "headers": {
+    "Accept": "image/png",
+    "X-API-Key": "{{qrKey}}"
+  },
+  "auth": {
+    "type": "noauth"
+  },
+  "scripts": [
+    {
+      "type": "beforeRequest",
+      "language": "text/javascript",
+      "code": "if (pm.variables.get('requestQr') !== 'true') pm.execution.skipRequest();"
+    },
+    {
+      "type": "afterResponse",
+      "language": "text/javascript",
+      "code": "pm.test('QR temporal o sesión vinculada', () => pm.expect(pm.response.code).to.be.oneOf([200,409]));"
+    }
+  ]
+}

@@ -1,0 +1,15 @@
+$kind: http-request
+description: ""
+url: "{{baseUrl}}/v1/groups"
+method: GET
+headers:
+  Accept: application/json
+settings: {}
+
+order: 2000
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test("Consulta correcta", () => pm.response.to.have.status(200));
+      pm.test("Contrato de respuesta", () => { pm.expect(pm.response.json().groups).to.be.an("array"); });

@@ -1,105 +1,101 @@
+import {createHash, timingSafeEqual} from 'node:crypto';
 import http from 'node:http';
-import {createHash, timingSafeEqual, randomUUID} from 'node:crypto';
-import {TradingService} from './trading.js';
 import {ApiError, requireValue} from './errors.js';
-import {exactFields, orderBody, positiveId, historyParams, readJson, agentId, agentStateBody} from './validation.js';
-import {candleParams} from './candles.js';
+import {messageBody, readJson} from './validation.js';
 
-const hash = (x) => createHash('sha256').update(x).digest();
-const matchesKey = (header, key) => key && timingSafeEqual(hash(header || ''), hash(`Bearer ${key}`));
-const uuid = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
+const digest = text => createHash('sha256').update(text).digest();
 
-function route(method, url) {
-  const path = url.pathname;
-  if (method === 'GET') {
-    const simple = {'/ready': 'ready', '/v1/demo/capabilities': 'capabilities', '/v1/demo/account': 'account', '/v1/demo/positions': 'positions',
-      '/v1/demo/orders': 'orders', '/v1/demo/symbols': 'symbols', '/v1/demo/deals': 'deals',
-      '/v1/demo/order-history': 'order-history', '/v1/demo/operations': 'operations'};
-    if (simple[path]) return {kind: simple[path], args: {}};
-    const symbol = path.match(/^\/v1\/demo\/symbols\/(\d+)(?:\/(quote|candles))?$/);
-    if (symbol) return {kind: symbol[2] || 'symbol', args: {symbolId: positiveId(symbol[1])}};
-    const op = path.match(new RegExp(`^/v1/demo/operations/(${uuid})$`));
-    if (op) return {kind: 'operation', args: {id: op[1]}};
-  }
-  if (method === 'GET' || method === 'PUT') {
-    const state = path.match(/^\/v1\/demo\/agents\/([^/]+)\/state$/);
-    if (state) return {kind: method === 'GET' ? 'agent-state' : 'save-agent-state', args: {agentId: agentId(state[1])}, trade: method === 'PUT'};
-  }
-  if (method === 'POST') {
-    if (path === '/v1/demo/orders') return {kind: 'open', args: {}, trade: true};
-    if (path === '/v1/demo/orders/preview') return {kind: 'preview', args: {}};
-    const close = path.match(/^\/v1\/demo\/positions\/(\d+)\/close$/);
-    if (close) return {kind: 'close', args: {positionId: positiveId(close[1])}, trade: true};
-    const op = path.match(new RegExp(`^/v1/demo/operations/(${uuid})/reconcile$`));
-    if (op) return {kind: 'reconcile', args: {id: op[1]}, trade: true};
-  }
-  throw new ApiError('NOT_FOUND', 404);
+function sendOnce(service) {
+  // Solo se conservan hashes y resultados. El primer envío reserva la clave
+  // antes de esperar la respuesta, también frente a peticiones simultáneas.
+  const attempts = new Map();
+  return (body, key) => {
+    if (key === undefined) return service.send(body);
+    requireValue(/^[A-Za-z0-9._:-]{8,128}$/.test(key), 'INVALID_IDEMPOTENCY_KEY');
+    const now = Date.now();
+    for (const [id, entry] of attempts) {
+      if (entry.expires <= now) attempts.delete(id);
+    }
+    const fingerprint = digest(JSON.stringify(body));
+    const previous = attempts.get(key);
+    if (previous) {
+      requireValue(previous.fingerprint.equals(fingerprint), 'IDEMPOTENCY_CONFLICT', 409);
+      return previous.result;
+    }
+    const result = service.send(body).catch(error => {
+      if (error.code !== 'SEND_UNCERTAIN') attempts.delete(key);
+      throw error;
+    });
+    attempts.set(key, {fingerprint, result, expires: now + 600000});
+    return result;
+  };
 }
 
-export function createServer(cfg, service = new TradingService(cfg)) {
-  let busy = false;
-  let last = 0;
+export function createServer({apiKey, keyHashes, service}) {
+  let expected;
+  let pairing;
+  if (keyHashes !== undefined) {
+    if (!/^[a-f0-9]{64}\.[a-f0-9]{64}$/.test(keyHashes)) throw new Error('INVALID_KEY_HASHES');
+    [expected, pairing] = keyHashes.split('.').map(value => Buffer.from(value, 'hex'));
+    if (timingSafeEqual(expected, pairing)) throw new Error('DUPLICATE_KEYS');
+  } else if (typeof apiKey === 'string' && /^[A-Za-z0-9._~-]{32,128}$/.test(apiKey)) {
+    expected = digest(apiKey);
+  } else {
+    throw new Error('INVALID_API_KEY_CONFIG');
+  }
+  const send = sendOnce(service);
+  const requests = [];
+
   const server = http.createServer(async (req, res) => {
-    const requestId = randomUUID();
-    const origin = req.headers.origin;
-    const cors = origin && cfg.origins.includes(origin) ? {'access-control-allow-origin': origin, vary: 'Origin'} : {};
-    const send = (status, data) => {
+    function reply(status, response) {
       if (res.destroyed || res.writableEnded) return;
-      res.writeHead(status, {'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store',
-        'x-content-type-options': 'nosniff', 'x-request-id': requestId, ...cors,
-        ...(status === 401 ? {'www-authenticate': 'Bearer'} : {}),
-        ...(status === 429 ? {'retry-after': '1'} : {})});
-      res.end(JSON.stringify(data));
-    };
+      res.writeHead(status, {
+        'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store',
+        'X-Content-Type-Options': 'nosniff'
+      });
+      res.end(JSON.stringify(response));
+    }
     try {
-      requireValue(req.url.length <= 2048, 'URL_TOO_LONG', 414);
-      if (req.method === 'GET' && req.url === '/health') return send(200, {status: 'up', environment: 'demo', brokerConnection: 'not_checked'});
-      requireValue(!origin || cfg.origins.includes(origin), 'ORIGIN_NOT_ALLOWED', 403);
-      if (req.method === 'OPTIONS') {
-        requireValue(origin && cfg.origins.includes(origin), 'ORIGIN_NOT_ALLOWED', 403);
-        res.writeHead(204, {...cors, 'access-control-allow-methods': 'GET,POST,PUT,OPTIONS',
-          'access-control-allow-headers': 'Authorization,Content-Type,Idempotency-Key,X-Agent-Id', 'access-control-max-age': '600'});
-        res.end(); return;
+      const isPairing = req.method === 'GET' && req.url === '/v1/qr';
+      const requiredKey = isPairing ? pairing : expected;
+      requireValue(requiredKey && req.headersDistinct['x-api-key']?.length === 1
+        && timingSafeEqual(digest(req.headers['x-api-key']), requiredKey), 'UNAUTHORIZED', 401);
+
+      const now = Date.now();
+      while (requests.length && now - requests[0] >= 60000) requests.shift();
+      if (requests.length >= 30) {
+        res.setHeader('Retry-After', Math.ceil((60000 - now + requests[0]) / 1000));
+        throw new ApiError('RATE_LIMITED', 429);
       }
-      const tradeAuth = matchesKey(req.headers.authorization, cfg.tradingKey);
-      requireValue(tradeAuth || matchesKey(req.headers.authorization, cfg.API_KEY), 'UNAUTHORIZED', 401);
-      const url = new URL(req.url, 'http://localhost');
-      const selected = route(req.method, url);
-      requireValue(!selected.trade || tradeAuth, 'TRADING_KEY_REQUIRED', 403);
-      if (['deals', 'order-history'].includes(selected.kind)) selected.args = historyParams(url.searchParams, selected.kind);
-      else if (selected.kind === 'candles') selected.args = {...selected.args, ...candleParams(url.searchParams)};
-      else if (selected.kind === 'operations') {
-        const limit = url.searchParams.get('limit') || '50';
-        requireValue([...url.searchParams.keys()].every((k) => k === 'limit') && url.searchParams.getAll('limit').length <= 1 && /^[1-9]\d{0,2}$/.test(limit) && Number(limit) <= 100, 'INVALID_LIMIT', 400);
-        selected.args.limit = Number(limit);
-      } else requireValue(!url.search, 'INVALID_QUERY', 400);
-      if (['open', 'close'].includes(selected.kind) && req.headers['x-agent-id'] !== undefined) selected.args.agentId = agentId(req.headers['x-agent-id']);
-      requireValue(!busy && Date.now() - last >= cfg.requestIntervalMs, 'BUSY_OR_RATE_LIMITED', 429);
-      // Reserve before reading the body to prevent concurrent submissions in this process.
-      busy = true;
-      last = Date.now();
-      try {
-        let body = null;
-        if (req.method === 'POST' || req.method === 'PUT') {
-          body = await readJson(req);
-          if (['open', 'preview'].includes(selected.kind)) orderBody(body);
-          else if (selected.kind === 'save-agent-state') agentStateBody(body);
-          else exactFields(body, []);
-        }
-        const result = await service.handle(selected.kind, selected.args, body, req.headers['idempotency-key']);
-        send(result.httpStatus || 200, result.data);
-      } finally { busy = false; }
+      requests.push(now);
+
+      if (isPairing) {
+        const image = await service.pairingImage();
+        if (res.destroyed) return;
+        res.writeHead(200, {
+          'Content-Type': 'image/png', 'Cache-Control': 'private, no-store, max-age=0',
+          'Content-Disposition': 'inline', 'X-Content-Type-Options': 'nosniff',
+          'X-Robots-Tag': 'noindex, noarchive', 'Vary': 'X-API-Key'
+        });
+        return res.end(image);
+      }
+      if (req.method === 'GET' && req.url === '/v1/status') return reply(200, {status: service.status});
+      if (req.method === 'GET' && req.url === '/v1/groups') return reply(200, await service.groups());
+      if (req.method === 'POST' && req.url === '/v1/messages') {
+        const body = messageBody(await readJson(req));
+        if (req.aborted || res.destroyed) return;
+        return reply(202, await send(body, req.headers['idempotency-key']));
+      }
+      throw new ApiError('NOT_FOUND', 404);
     } catch (error) {
       req.resume();
-      const known = error instanceof ApiError;
-      send(known ? error.status : 500, {error: known ? error.code : 'INTERNAL_ERROR', requestId});
+      if (error instanceof ApiError) return reply(error.status, {error: error.code});
+      reply(500, {error: 'INTERNAL_ERROR'});
     }
   });
-  server.requestTimeout = 15000;
   server.headersTimeout = 10000;
+  server.requestTimeout = 15000;
+  server.timeout = 75000;
   server.keepAliveTimeout = 5000;
-  server.maxHeadersCount = 40;
-  server.timeout = 95000;
-  server.once('close', () => service.close?.());
   return server;
 }
