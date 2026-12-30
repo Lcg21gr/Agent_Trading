@@ -1,0 +1,18 @@
+$kind: collection
+description: Una cuenta vinculada por QR. Solo texto. El cliente de WhatsApp Web es no oficial.
+variables:
+  baseUrl: http://127.0.0.1:3100
+  apiKey: ""
+  number: ""
+  groupId: ""
+  message: ""
+  idempotencyKey: ""
+  sendTo: ""
+auth:
+  - id: 3d162214-93f0-46f1-beb8-2ec345798aed
+    type: apikey
+    name: apikey auth
+    credentials:
+      key: X-API-Key
+      value: "{{apiKey}}"
+      in: header

@@ -13,3 +13,5 @@ coverage/
 postman/reports/
 postman/.dependencies/
 *.ndjson
+.wwebjs_auth/
+.wwebjs_cache/

@@ -1,0 +1,26 @@
+{
+  "$kind": "http-request",
+  "url": "{{baseUrl}}/v1/messages",
+  "method": "POST",
+  "headers": {
+    "Content-Type": "application/json",
+    "Idempotency-Key": "{{idempotencyKey}}"
+  },
+  "body": {
+    "type": "json",
+    "content": "{{requestJson}}"
+  },
+  "order": 3000,
+  "scripts": [
+    {
+      "type": "beforeRequest",
+      "language": "text/javascript",
+      "code": "if (pm.variables.get(\"sendTo\") !== \"number\") { pm.execution.skipRequest(); }\npm.variables.set(\"requestJson\", JSON.stringify({number:pm.variables.get(\"number\"),message:pm.variables.get(\"message\")}));"
+    },
+    {
+      "type": "afterResponse",
+      "language": "text/javascript",
+      "code": "pm.test(\"Aceptado\", () => pm.response.to.have.status(202));\npm.test(\"ID de mensaje\", () => pm.expect(pm.response.json().messageId).to.be.a(\"string\").and.not.empty);"
+    }
+  ]
+}

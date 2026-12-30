@@ -1,118 +1,104 @@
-# API de trading cTrader demo
+# API de WhatsApp para números y grupos
 
-API HTTP en Node.js para consumir cTrader desde un backend, n8n, scripts u otro cliente con HTTPS. Permite consultar cuenta, posiciones, órdenes, símbolos, cotizaciones e historial; validar una apertura; abrir posiciones de mercado con SL/TP; cerrar posiciones propias y conciliar ejecuciones inciertas. Solo acepta la cuenta **demo** configurada.
+Servicio HTTP de Node.js que envía texto desde una cuenta vinculada. Permite consultar los grupos existentes de esa cuenta y elegir uno por su identificador. Todas las rutas requieren la cabecera `X-API-Key`.
 
-También expone velas OHLC históricas y estado JSON persistente por agente con control de versiones, sin fijar estrategias ni presupuestos. Ver [históricos y agentes](docs/agents-and-history.md). Esta ampliación requiere crear la tabla nueva con [mysql-agent-states.sql](docs/mysql-agent-states.sql) antes de desplegarla sobre una instalación existente.
+[whatsapp-web.js](https://github.com/wwebjs/whatsapp-web.js) es un cliente no oficial que usa WhatsApp Web. El proyecto advierte sobre el riesgo de bloqueo de la cuenta. Los cambios de WhatsApp Web también pueden interrumpir el servicio. Usa una cuenta autorizada y escribe solo a destinatarios que acepten los mensajes.
 
-El contrato consumible está en [docs/openapi.json](docs/openapi.json), con los detalles de reintentos, unidades y respuestas en [docs/api-contract.md](docs/api-contract.md). La guía para el plan Business está en [docs/hostinger-business.md](docs/hostinger-business.md). Hay una colección de peticiones sin secretos en [postman/README.md](postman/README.md).
+## Inicio
 
-`ALLOWED_SYMBOLS=*` admite todos los instrumentos habilitados por el bróker para esa cuenta demo: divisas, criptomonedas, índices, metales, acciones u otros instrumentos de su catálogo. Incluye ADAUSD cuando está disponible. No conecta con otros exchanges ni habilita instrumentos que el bróker tenga desactivados. Ver [mercados y configuración](docs/markets.md).
-
-El punto de entrada de producción es `src/server.js`; inicia la API tanto con `npm start` como al importarlo desde el cargador del alojamiento. `src/app.js` contiene la aplicación HTTP para pruebas y reutilización, sin iniciar un servidor al importarse.
-
-## Inicio local
-
-Requiere Node.js 22.13 o posterior y npm. Las consultas pueden funcionar sin base de datos. La ejecución y su registro requieren una base MySQL dedicada.
+Requiere Node.js 22.13 o posterior, npm, Chrome o Chromium y almacenamiento persistente. En macOS puedes abrir **Iniciar WhatsApp.command** con doble clic. El lanzador instala las dependencias si faltan y abre una terminal con espacio para el QR. Si prefieres la línea de comandos, ejecuta desde la raíz del repositorio en una terminal privada.
 
 ```sh
 npm ci
-npm run build
-npm test
-npm run check:syntax
-npm run check:connection
+npm run setup
 npm start
 ```
 
-El `.env` local se creó con permisos `0600` usando únicamente Client ID, Client Secret y el par OAuth con permiso de trading de los archivos proporcionados. No se necesitó copiar la contraseña de cTID. El login de cuenta configurado se comprobó con el broker. Se generaron dos claves API independientes y una clave de cifrado. Ningún secreto se imprime aquí ni forma parte de Git.
+- `npm run setup` genera una clave aleatoria de 32 bytes en `.env`, con permisos `0600`. Si el archivo ya existe, lo conserva. En ese caso, configura `API_KEY` con una clave exclusiva de 32 a 128 caracteres alfanuméricos o `._~-`. El puerto predeterminado es `3100`.
+- En macOS se detecta Google Chrome en Aplicaciones. Si ya está instalado, puedes usar `PUPPETEER_SKIP_DOWNLOAD=true npm ci`. En otro entorno puedes definir `CHROME_PATH` con la ruta absoluta del ejecutable o dejar que Puppeteer instale su navegador.
+- Escanea el QR que aparece en la terminal desde **WhatsApp → Dispositivos vinculados → Vincular un dispositivo**. Espera a que indique que está listo. El QR solo se muestra en una terminal interactiva.
+- Mantén el proceso activo. La sesión se guarda en `.wwebjs_auth/` y se reutiliza al reiniciar. Para revocar el acceso, desvincula el dispositivo en WhatsApp. Si la sesión queda desconectada, reinicia el servicio con `npm start`.
 
-En otra instalación, copiar `.env.example` a `.env` y completar las variables privadas. `scripts/import-credentials.js ARCHIVO_OAUTH ARCHIVO_CUENTA` también importa el formato original sin mostrar valores ni reemplazar un `.env` existente; toma el primer par de tokens y requiere comprobar después su alcance contra el broker.
+## Cómo obtener el ID de un grupo existente
 
-`TRADING_ENABLED=false` es el valor inicial. Con las variables `MYSQL_*` configuradas:
+En otra terminal, en la misma carpeta, ejecuta `npm run groups`. La consulta usa la clave de `.env` y muestra nombre, `groupId` y estado de solo lectura. Si hay nombres repetidos, comprueba el grupo antes de enviar. El número vinculado debe pertenecer al grupo y tener permiso para escribir.
 
-```sh
-npm run db:migrate
-npm run check:connection
+Desde otro cliente, utiliza `GET /v1/groups` con la misma cabecera. Copia el campo `id` completo de la respuesta, incluido `@g.us`, en el campo `groupId` del envío. Este es un ejemplo ficticio.
+
+```json
+{
+  "groups": [
+    {"id": "120363123456789012@g.us", "name": "Equipo", "readOnly": false}
+  ]
+}
 ```
 
-Comprobar `/ready`, configurar la cuenta y límites apropiados y establecer `TRADING_ENABLED=true` para habilitar los endpoints de apertura y cierre. Cambiar este valor no envía órdenes: cada ejecución exige una petición autenticada explícita. No hay un bot ni decisiones automáticas.
+## Enviar un mensaje
 
-## Consumo
-
-Las variables de estos ejemplos se configuran en el cliente de confianza. La URL pública usa HTTPS.
-
-```sh
-curl "$BASE_URL/v1/demo/positions" \
-  -H "Authorization: Bearer $API_KEY"
-
-curl "$BASE_URL/v1/demo/capabilities" \
-  -H "Authorization: Bearer $API_KEY"
-
-curl "$BASE_URL/v1/demo/orders/preview" \
-  -H "Authorization: Bearer $API_KEY" \
-  -H 'Content-Type: application/json' \
-  -d '{"symbol":"EURUSD","side":"BUY","volume":"1000","stopLossPips":"10","takeProfitPips":"20"}'
-
-curl "$BASE_URL/v1/demo/orders" \
-  -H "Authorization: Bearer $TRADING_API_KEY" \
-  -H 'Content-Type: application/json' \
-  -H 'Idempotency-Key: mi_instruccion_000001' \
-  -d '{"symbol":"EURUSD","side":"BUY","volume":"1000","stopLossPips":"10","takeProfitPips":"20"}'
-
-curl "$BASE_URL/v1/demo/positions/ID_POSICION/close" \
-  -H "Authorization: Bearer $TRADING_API_KEY" \
-  -H 'Content-Type: application/json' \
-  -H 'Idempotency-Key: mi_cierre_000000001' \
-  -d '{}'
+```http
+POST /v1/messages HTTP/1.1
+Host: 127.0.0.1:3100
+X-API-Key: <clave privada>
+Content-Type: application/json
+Idempotency-Key: <identificador único del envío>
 ```
 
-`volume` indica **unidades del instrumento**, no lotes; la API lo convierte al volumen en centésimas que exige cTrader. Los pips se convierten con los metadatos del símbolo. Las cadenas decimales evitan conversiones ambiguas.
+El JSON debe contener `message` y exactamente uno de los dos destinos. Sustituye los ejemplos por datos autorizados.
 
-Una respuesta HTTP 202 conserva el resultado como incierto. Consultar `/v1/demo/operations/{operationId}` y llamar a su ruta `/reconcile` para consultar evidencia del broker. Mantener la misma clave y cuerpo ante un timeout. Nunca reenviar la intención con otra clave para resolver la incertidumbre. `ORDER_ACCEPTED` y una respuesta parcial no cuentan como ejecución completada.
+**Grupo**
 
-## Configuración y validaciones
+```json
+{"groupId":"120363123456789012@g.us","message":"Hola, equipo"}
+```
 
-| Variable | Función |
-|---|---|
-| `API_KEY` | Clave Bearer de consulta y preview, mínimo 32 caracteres aleatorios |
-| `TRADING_API_KEY` | Clave distinta para abrir, cerrar y conciliar; también puede consultar |
-| `CTRADER_CLIENT_ID`, `CTRADER_CLIENT_SECRET` | Aplicación Open API |
-| `CTRADER_ACCESS_TOKEN`, `CTRADER_REFRESH_TOKEN` | Par OAuth de esa aplicación; las órdenes requieren `SCOPE_TRADE` |
-| `CTRADER_ACCOUNT_LOGIN` | Login visible; el ID interno y la condición demo se verifican en cTrader |
-| `CTRADER_REUSE_READ_SESSION` | `true` por defecto: reutiliza la sesión autenticada para consultas; `false` fuerza conexión nueva |
-| `TOKEN_ENCRYPTION_KEY` | 32 bytes en Base64, para cifrado autenticado AES-256-GCM de tokens en MySQL |
-| `MYSQL_HOST`, `MYSQL_PORT`, `MYSQL_USER`, `MYSQL_PASSWORD`, `MYSQL_DATABASE` | Base dedicada para el registro y los tokens rotados |
-| `MYSQL_SSL_CA` | CA PEM opcional para conexiones remotas con TLS verificado |
-| `TRADING_ENABLED` | Habilita apertura y cierre; inicialmente `false` |
-| `ALLOWED_SYMBOLS` | `*` para todo el catálogo habilitado; también admite una lista explícita separada por comas |
-| `SYMBOL_LIMITS_JSON` | Ajustes opcionales de spread y distancia máxima de SL por instrumento; ver `docs/markets.md` |
-| `ORDER_LABEL` | Etiqueta propia y estable de esta instalación |
-| `MAX_VOLUME_UNITS` | Máximo por apertura; inicial 1000 unidades |
-| `MAX_OPEN_POSITIONS` | `0` por defecto: sin límite de cantidad impuesto por la API. Un entero positivo fija el máximo total de posiciones de la cuenta |
-| `MAX_SPREAD_PIPS` | Spread máximo para pares de divisas reconocidos; inicial 3 pips |
-| `MAX_SPREAD_BPS` | Spread relativo para los demás instrumentos; inicial 300 puntos básicos, equivalentes al 3% |
-| `MAX_STOP_LOSS_PIPS` | Distancia máxima de SL para pares de divisas reconocidos; inicial 100 pips |
-| `MARGIN_RESERVE_PERCENT` | Porcentaje del margen libre que debe conservarse; inicial 50 |
-| `CORS_ORIGINS` | Orígenes HTTPS de confianza, separados por comas; vacío para uso entre servidores |
-| `PORT`, `HOST` | Puerto asignado por el alojamiento e interfaz de escucha |
+**Persona**
 
-La apertura comprueba entorno y cuenta, permiso OAuth, acceso del broker, cuenta HEDGED, símbolo habilitado, horario y festivos publicados por el broker, mínimos/máximos/paso de volumen, exposición, ausencia de órdenes pendientes, spread, precio fresco, distancia/precisión de SL/TP y margen con reserva. SL y TP relativos se envían en el mismo mensaje que la orden. Después del llenado se verifica posición, volumen y protecciones antes de marcar `completed`.
+```json
+{"number":"+573001234567","message":"Hola"}
+```
 
-El cierre completo consulta el volumen actual del broker, exige la etiqueta de esta API y verifica que la posición ya no esté abierta. La conciliación nunca envía una orden. Un estado incierto bloquea nuevas aperturas; cerrar posiciones propias continúa disponible cuando trading está habilitado. Un cierre incierto de la misma posición bloquea otro cierre hasta conciliarlo.
+El número se envía como texto con código de país, de 8 a 15 dígitos, con `+` opcional y sin espacios. El mensaje admite de 1 a 4096 caracteres, con algún carácter distinto de espacio. El cuerpo admite hasta 32 KiB. No se aceptan enlaces de invitación, listas de destinos ni campos adicionales.
 
-Usar una cuenta y una etiqueta exclusivas para esta API. La API serializa sus solicitudes mediante un bloqueo MySQL y limita su ritmo; otros bots o clientes que usen la cuenta pueden cambiarla entre verificaciones. No existe una transacción conjunta entre MySQL y cTrader: el registro previo al envío evita reenvíos automáticos, pero no promete ejecución exactamente una vez ni resolución automática de toda incertidumbre. No borrar registros ni reiniciar las claves de idempotencia.
+**Ejemplo con curl**. Guarda el JSON elegido en un archivo privado fuera del repositorio. Este comando realiza un envío cuando lo ejecutas. La clave se lee desde el archivo generado por `npm run setup` sin escribirla en el historial del terminal. Ajusta el puerto si lo cambiaste.
 
-Las consultas reutilizan una sesión autenticada hasta 5 minutos, con cierre tras 60 segundos sin uso. Posiciones, saldo y PnL se consultan nuevamente al bróker. Las escrituras cierran esa sesión y autentican una nueva; no se reintentan. Una respuesta rápida no elimina el límite de solicitudes: ante 429 respetar `Retry-After`. Ver [rendimiento y mediciones](docs/performance.md).
+```sh
+ID_ENVIO="$(uuidgen)"
+sed -n 's/^API_KEY=/X-API-Key: /p' .env | curl -sS http://127.0.0.1:3100/v1/messages \
+  --header @- \
+  --header 'Content-Type: application/json' \
+  --header "Idempotency-Key: $ID_ENVIO" \
+  --data-binary @"$HOME/mensaje.json"
+```
 
-SL/TP son instrucciones al broker; gaps, slippage y costes pueden cambiar la pérdida. Esta API no calcula una estrategia, un riesgo monetario por operación ni un presupuesto diario. No ofrece órdenes pendientes nuevas, cierres parciales ni modificación de SL/TP en esta versión.
+## Respuestas y reintentos
 
-## OAuth y continuidad
+| Petición | Respuesta esperada |
+| --- | --- |
+| `GET /v1/status` | `200` con el estado de la sesión. Espera `ready` antes de enviar. |
+| `GET /v1/groups` | `200` con los grupos visibles. Se omiten participantes y mensajes. |
+| `POST /v1/messages` | `202` con `{"status":"accepted","messageId":"..."}`. Indica aceptación del cliente. La entrega y la lectura quedan sin confirmar. |
 
-Los tokens iniciales vienen de `.env`. Si cTrader informa que el token caducó o está inválido, o el token almacenado está próximo a caducar, se intenta renovar la autenticación una sola vez bajo el bloqueo de cuenta. El nuevo par se cifra y guarda en MySQL antes de utilizarlo. Tras el primer refresco, la base tiene prioridad frente al par inicial del entorno.
+La cabecera opcional `Idempotency-Key` acepta entre 8 y 128 caracteres alfanuméricos o `._:-`. Genera una para cada envío nuevo y conserva la misma para cualquier reintento del mismo JSON. El proceso guarda el resultado en memoria durante 10 minutos, incluidos los envíos inciertos. Reiniciar el proceso o dejar que expire la clave elimina la protección. Sin clave, cada petición válida puede generar un mensaje nuevo.
 
-`npm run token:refresh` permite una renovación explícita con MySQL configurado. No se ha ejecutado con los tokens reales durante esta implementación. Un refresco rota credenciales: otra aplicación que reutilice el mismo par también deberá recibir el par actualizado. Para operar servicios independientes, autorizar aplicaciones o pares independientes. Si la renovación ocurre en el broker pero falla su guardado, se requiere recuperar el acceso OAuth; no hay reintento de órdenes para compensarlo. Conservar la clave de cifrado y los respaldos de la base fuera del repositorio. Si se revoca el acceso, se necesita autorización OAuth nueva con alcance `trading`.
+- `400`, `413` o `415` indican campos, tamaño o formato incorrectos.
+- `401` indica una clave ausente o incorrecta. `403` indica un grupo de solo lectura. `404` puede indicar un destino inexistente.
+- `409` indica que se reutilizó una clave de idempotencia con otro contenido.
+- `429` indica que se superaron las 30 solicitudes autenticadas por minuto y proceso. Respeta `Retry-After`.
+- `503` indica que la sesión aún no está lista. Ante `502` o `504` con `SEND_UNCERTAIN`, revisa el chat antes de decidir si repites la operación. El servicio no reenvía automáticamente.
 
-No incluir claves API en JavaScript público: un frontend usa su propio backend autenticado. No registrar cabeceras Authorization, cuerpos de OAuth ni `.env`. No se admiten parámetros para cambiar cuenta, entorno o endpoint; el destino es el oficial demo con TLS verificado.
+## Operación y privacidad
 
-## Evidencia
+El servidor escucha en `127.0.0.1`. Para acceso remoto usa un proxy inverso HTTPS con control de acceso y límites de tráfico en el mismo host. Mantén una sola instancia por perfil. El alojamiento debe permitir un proceso Node.js persistente y ejecutar Chrome con su aislamiento activo. El perfil y la clave permiten acceder a la cuenta o enviar mensajes. Mantén privados `.env`, `.wwebjs_auth/` y el QR. No pongas la clave en URLs, código del navegador ni colecciones compartidas.
 
-Ver [docs/verification.md](docs/verification.md) para separar pruebas locales con WebSocket simulado y MySQL real de consultas realizadas a cTrader. Las verificaciones de consulta y preview no acreditan un llenado ni un cierre real. El servicio existente ya se verificó en Hostinger; la ampliación a todos los mercados requiere publicar esta versión y configurar `ALLOWED_SYMBOLS=*`. Durante esta ampliación no se abrió ni cerró ninguna operación de la demo.
+## Pruebas y contrato
+
+El [contrato OpenAPI](docs/openapi.json) describe las rutas. La [colección de Postman](postman/collections/WhatsApp%20API) se generó a partir del contrato y se adaptó para proteger los envíos. Define `baseUrl` y `apiKey` en un entorno privado. Por defecto solo se hacen consultas. Para enviar, configura `sendTo` como `number` o `groupId`, la variable de destino correspondiente, `message` e `idempotencyKey`. Vuelve a dejar `sendTo` vacío al terminar.
+
+```sh
+npm run build
+npm test
+npm audit
+npm run test:postman
+```
+
+Las pruebas HTTP y de Postman usan un cliente simulado y puertos locales efímeros. La última requiere Postman CLI. Ninguna utiliza tu sesión. El proyecto usa `LocalAuth`, omite las dependencias opcionales de `RemoteAuth` y fija Puppeteer 26.3.0 para evitar dependencias vulnerables. Al actualizar WhatsApp Web o Puppeteer, comprueba la vinculación y el cierre de Chrome además de las pruebas simuladas.

@@ -1,24 +1,26 @@
 {
-  "name": "agent-trading-demo-api",
-  "version": "0.2.0",
+  "name": "whatsapp-api",
+  "version": "1.0.0",
   "private": true,
   "type": "module",
   "engines": {
     "node": ">=22.13.0"
   },
   "scripts": {
-    "build": "npm run check:syntax",
+    "setup": "node src/setup.js",
     "start": "node --env-file-if-exists=.env src/server.js",
     "test": "node --test test/*.test.js",
-    "check:connection": "node --env-file-if-exists=.env scripts/check-connection.js",
-    "db:migrate": "node --env-file-if-exists=.env scripts/db-migrate.js",
-    "token:refresh": "node --env-file-if-exists=.env scripts/refresh-token.js",
-    "check:syntax": "node --check src/server.js && node --check src/app.js && node --check src/config.js && node --check src/symbol-limits.js && node --check src/ctrader.js && node --check src/candles.js && node --check src/read-session.js && node --check src/trading.js && node --check src/store.js"
+    "build": "node --check src/server.js && node --check src/app.js && node --check src/client.js && node --check src/whatsapp.js && node --check src/validation.js && node --check src/errors.js && node --check src/setup.js && node --check src/groups.js",
+    "test:postman": "node test/postman.js",
+    "groups": "node --env-file-if-exists=.env src/groups.js"
   },
   "dependencies": {
-    "mysql2": "^3.24.6"
+    "qrcode-terminal": "0.12.0",
+    "whatsapp-web.js": "1.34.8"
   },
-  "devDependencies": {
-    "ws": "^8.23.0"
+  "overrides": {
+    "whatsapp-web.js": {
+      "puppeteer": "26.3.0"
+    }
   }
 }
