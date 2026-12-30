@@ -2,6 +2,10 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {EventEmitter, once} from 'node:events';
 import {createHash} from 'node:crypto';
+import {mkdtemp, rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {useSqliteAuthState} from '@whiskeysockets/baileys';
 import {HostedClient} from '../src/hosted.js';
 import {createServer} from '../src/app.js';
 import {WhatsAppService} from '../src/whatsapp.js';
@@ -43,6 +47,56 @@ test('el modo servidor exige dos verificadores distintos y válidos', () => {
   for (const value of ['', testKey, hash(testKey)+'.'+hash(testKey)]) {
     assert.throws(()=>createServer({keyHashes:value}));
   }
+});
+
+test('una sesión guardada en SQLite atiende la primera consulta tras reiniciar y reconectar', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'whatsapp-restart-'));
+  t.after(() => rm(dir, {recursive:true}));
+  const file = join(dir, 'session.sqlite');
+  const auth = await useSqliteAuthState({driver:'node:sqlite', dbPath:file});
+  const user = {id:number+'@s.whatsapp.net', name:'Prueba'};
+  auth.state.creds.me = user;
+  await auth.saveCreds();
+  auth.close();
+
+  let connections = 0;
+  const socket = {
+    ev: new EventEmitter(), user, status:'connecting',
+    connect: async () => { connections++; },
+    destroy: async () => {},
+    groupFetchAllParticipating: async () => ({[groupId]:{id:groupId,subject:'Equipo'}})
+  };
+  const client = new HostedClient({file, factory:()=>socket});
+  const service = new WhatsAppService(client);
+  const server = createServer({keyHashes, service});
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(async () => {
+    await new Promise(resolve => server.close(resolve));
+    await client.destroy();
+  });
+  const firstRequest = async () => {
+    const received = once(server, 'request');
+    const response = fetch('http://127.0.0.1:'+server.address().port+'/v1/groups', {
+      headers:{'X-API-Key':testKey}
+    });
+    await received;
+    return {response};
+  };
+  const open = () => {
+    socket.status = 'open';
+    socket.ev.emit('connection.update', {connection:'open'});
+  };
+  const first = await firstRequest();
+  await client.initialize();
+  open();
+  assert.equal((await first.response).status, 200);
+  socket.ev.emit('connection.update', {connection:'close'});
+  socket.status = 'reconnecting';
+  const next = await firstRequest();
+  open();
+  assert.equal((await next.response).status, 200);
+  assert.equal(connections, 1);
 });
 
 test('solo la clave de vinculación obtiene PNG, se invalida al vincular el dispositivo', async t => {

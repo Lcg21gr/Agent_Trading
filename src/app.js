@@ -9,8 +9,8 @@ function sendOnce(service) {
   // Solo se conservan hashes y resultados. El primer envío reserva la clave
   // antes de esperar la respuesta, también frente a peticiones simultáneas.
   const attempts = new Map();
-  return (body, key) => {
-    if (key === undefined) return service.send(body);
+  return (body, key, signal) => {
+    if (key === undefined) return service.send(body, signal);
     requireValue(/^[A-Za-z0-9._:-]{8,128}$/.test(key), 'INVALID_IDEMPOTENCY_KEY');
     const now = Date.now();
     for (const [id, entry] of attempts) {
@@ -22,7 +22,7 @@ function sendOnce(service) {
       requireValue(previous.fingerprint.equals(fingerprint), 'IDEMPOTENCY_CONFLICT', 409);
       return previous.result;
     }
-    const result = service.send(body).catch(error => {
+    const result = service.send(body, signal).catch(error => {
       if (error.code !== 'SEND_UNCERTAIN') attempts.delete(key);
       throw error;
     });
@@ -80,11 +80,13 @@ export function createServer({apiKey, keyHashes, service}) {
         return res.end(image);
       }
       if (req.method === 'GET' && req.url === '/v1/status') return reply(200, {status: service.status});
-      if (req.method === 'GET' && req.url === '/v1/groups') return reply(200, await service.groups());
+      const controller = new AbortController();
+      res.once('close', () => controller.abort());
+      if (req.method === 'GET' && req.url === '/v1/groups') return reply(200, await service.groups(controller.signal));
       if (req.method === 'POST' && req.url === '/v1/messages') {
         const body = messageBody(await readJson(req));
         if (req.aborted || res.destroyed) return;
-        return reply(202, await send(body, req.headers['idempotency-key']));
+        return reply(202, await send(body, req.headers['idempotency-key'], controller.signal));
       }
       throw new ApiError('NOT_FOUND', 404);
     } catch (error) {
@@ -95,7 +97,8 @@ export function createServer({apiKey, keyHashes, service}) {
   });
   server.headersTimeout = 10000;
   server.requestTimeout = 15000;
-  server.timeout = 75000;
+  // Hasta 15 s de recuperación y 30 s para cada fase (consulta y envío).
+  server.timeout = 90000;
   server.keepAliveTimeout = 5000;
   return server;
 }

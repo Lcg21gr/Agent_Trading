@@ -33,6 +33,10 @@ export class HostedClient extends EventEmitter {
     this.#file = file;
   }
 
+  get reconnecting() {
+    return this.#socket?.status === 'connecting' || this.#socket?.status === 'reconnecting';
+  }
+
   async initialize() {
     if (!this.#file) {
       const dir = join(homedir(), '.whatsapp-api');
