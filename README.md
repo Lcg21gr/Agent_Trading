@@ -18,6 +18,12 @@ El modo servidor usa [Baileys](https://baileys.wiki/introduction), un cliente no
 
 Configura la aplicación con la entrada `src/server.js`, compilación `npm run build`, arranque `npm start` y el puerto asignado por el alojamiento. La variable de entorno `WA_KEY_HASHES` activa el modo servidor. Debe contener dos valores SHA-256 hexadecimales en minúsculas separados por un punto, primero el de `apiKey` y después el de `qrKey`. Genera cada clave con 32 bytes aleatorios en hexadecimal y calcula el hash sobre su texto sin salto de línea. Nunca coloques las claves ni el perfil en Git. El alojamiento puede reiniciar el proceso y no garantiza la continuidad de la conexión. Comprueba el estado tras cada despliegue. Si el almacenamiento no persiste, vuelve a vincular el dispositivo.
 
+### Primera petición tras un periodo de inactividad
+
+Al arrancar el proceso, la API recupera la sesión guardada. Si está arrancando o reconectándose, `GET /v1/groups` y `POST /v1/messages` esperan hasta 15 segundos antes de consultar WhatsApp. Puedes hacer la petición directamente. `GET /v1/status` responde de inmediato.
+
+Si recibes `503 WHATSAPP_NOT_READY`, el envío no se inició ni quedó en cola. Consulta el estado. Con `qr_required`, vincula el dispositivo. Con `ready`, puedes repetir la petición con su misma clave de idempotencia. No repitas automáticamente un envío cuyo resultado sea `SEND_UNCERTAIN`.
+
 ## Inicio local en el Mac
 
 Requiere Node.js 22.13 o posterior, npm, Chrome o Chromium y almacenamiento persistente. En macOS puedes abrir **Iniciar WhatsApp.command** con doble clic. El lanzador instala las dependencias si faltan y abre una terminal con espacio para el QR. Si prefieres la línea de comandos, ejecuta desde la raíz del repositorio en una terminal privada.

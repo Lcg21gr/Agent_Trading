@@ -36,12 +36,14 @@ async function callWithTimeout(run, timeout, sending = false) {
 }
 
 export class WhatsAppService {
-  status = 'starting';
+  #status = 'starting';
+  #waiters = new Set();
   #qr;
 
-  constructor(client, timeout = 30000) {
+  constructor(client, timeout = 30000, readyTimeout = 15000) {
     this.client = client;
     this.timeout = timeout;
+    this.readyTimeout = readyTimeout;
     client.on('pairing_required', () => { this.status = 'qr_required'; });
     client.on('qr', value => {
       this.status = 'qr_required';
@@ -53,6 +55,38 @@ export class WhatsAppService {
         this.status = event;
       });
     }
+  }
+
+  get status() {
+    return this.#status;
+  }
+
+  set status(value) {
+    this.#status = value;
+    // Una conexión puede pasar por authenticated y disconnected antes de abrirse.
+    if (['ready', 'qr_required', 'auth_failure', 'failed'].includes(value)) {
+      for (const finish of this.#waiters) finish();
+    }
+  }
+
+  async #waitForReady(signal) {
+    const restoring = this.status === 'starting' ||
+      (['authenticated', 'disconnected'].includes(this.status) && this.client.reconnecting);
+    if (restoring && !signal?.aborted) {
+      await new Promise((resolve, reject) => {
+        const finish = () => {
+          clearTimeout(timer);
+          this.#waiters.delete(finish);
+          signal?.removeEventListener('abort', finish);
+          if (this.status === 'ready' && !signal?.aborted) resolve();
+          else reject(new ApiError('WHATSAPP_NOT_READY', 503));
+        };
+        const timer = setTimeout(finish, this.readyTimeout);
+        this.#waiters.add(finish);
+        signal?.addEventListener('abort', finish, {once: true});
+      });
+    }
+    this.assertReady(signal);
   }
 
   async pairingImage() {
@@ -70,19 +104,19 @@ export class WhatsAppService {
     throw new ApiError('QR_NOT_AVAILABLE', 503);
   }
 
-  assertReady() {
-    requireValue(this.status === 'ready', 'WHATSAPP_NOT_READY', 503);
+  assertReady(signal) {
+    requireValue(!signal?.aborted && this.status === 'ready', 'WHATSAPP_NOT_READY', 503);
   }
 
-  async groups() {
-    this.assertReady();
+  async groups(signal) {
+    await this.#waitForReady(signal);
     const chats = await callWithTimeout(() => this.client.getChats(), this.timeout);
     const ownId = serialized(this.client.info?.wid);
     return {groups: chats.map(chat => groupDetails(chat, ownId)).filter(Boolean)};
   }
 
-  async send({number, groupId, message}) {
-    this.assertReady();
+  async send({number, groupId, message}, signal) {
+    await this.#waitForReady(signal);
     const lookup = run => callWithTimeout(run, this.timeout);
     let destination;
     if (groupId) {
@@ -97,7 +131,7 @@ export class WhatsAppService {
       destination = serialized(id);
       requireValue(/^[0-9]+@(c\.us|lid|s\.whatsapp\.net)$/.test(destination), 'WHATSAPP_INVALID_ID', 502);
     }
-    this.assertReady();
+    this.assertReady(signal);
     const sent = await callWithTimeout(() => this.client.sendMessage(destination, message, {
       sendSeen: false, linkPreview: false, waitUntilMsgSent: true
     }), this.timeout, true);

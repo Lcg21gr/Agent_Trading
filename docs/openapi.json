@@ -79,6 +79,7 @@
       "get": {
         "operationId": "listGroups",
         "summary": "Consultar los grupos de la cuenta vinculada",
+        "description": "Si la sesión se está recuperando, espera hasta 15 segundos antes de consultar los grupos.",
         "responses": {
           "200": {
             "description": "Grupos visibles",
@@ -150,7 +151,7 @@
             }
           },
           "503": {
-            "description": "Sesión sin vincular o desconectada.",
+            "description": "WHATSAPP_NOT_READY. Sin sesión disponible al finalizar la espera o se necesita vinculación.",
             "content": {
               "application/json": {
                 "schema": {
@@ -176,6 +177,7 @@
       "post": {
         "operationId": "sendMessage",
         "summary": "Enviar un texto a un número o un grupo existente",
+        "description": "Espera hasta 15 segundos si la sesión se está recuperando. La espera ocurre antes de buscar el destino y no reintenta el envío.",
         "parameters": [
           {
             "name": "Idempotency-Key",
@@ -364,7 +366,7 @@
             }
           },
           "503": {
-            "description": "Sesión sin vincular o desconectada.",
+            "description": "WHATSAPP_NOT_READY. No se inició el envío. Consulta /v1/status antes de reintentar con la misma clave.",
             "content": {
               "application/json": {
                 "schema": {

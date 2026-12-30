@@ -1,6 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {setTimeout as delay} from 'node:timers/promises';
+import {once} from 'node:events';
 import {createServer} from '../src/app.js';
 import {groupId, number, session, testKey} from './support/session.js';
 
@@ -23,6 +24,47 @@ async function start(t, options) {
 const message = 'Hola, equipo 👋\nSegunda línea';
 const group = {groupId, message};
 const key = {'Idempotency-Key': 'send-test-001'};
+
+test('el primer envío espera el arranque y conserva la idempotencia mientras se conecta', async t => {
+  const {client, send, request, server, sent} = await start(t, {ready:false});
+  const received = once(server, 'request');
+  const first = send(group, key);
+  await received;
+  const second = send(group, key);
+  assert.deepEqual((await request('/v1/status')).body, {status:'starting'});
+  assert.equal((await send({...group, message:'Otro'}, key)).status, 409);
+  assert.equal(sent.length, 0);
+  client.emit('ready');
+  const results = await Promise.all([first, second]);
+  assert.deepEqual(results.map(r => r.status), [202, 202]);
+  assert.deepEqual(results[0].body, results[1].body);
+  assert.equal(sent.length, 1);
+});
+
+test('al vencer la espera se descarta el envío y se libera su clave', async t => {
+  const {client, send, sent} = await start(t, {ready:false, readyTimeout:30});
+  const result = await send(group, key);
+  assert.equal(result.status, 503);
+  assert.equal(result.body.error, 'WHATSAPP_NOT_READY');
+  client.emit('ready');
+  await delay(10);
+  assert.equal(sent.length, 0);
+  assert.equal((await send(group, key)).status, 202);
+  assert.equal(sent.length, 1);
+});
+
+test('una petición cancelada o una sesión que requiere QR no generan envíos tardíos', async t => {
+  const {client, service, sent} = await start(t, {ready:false});
+  const controller = new AbortController();
+  const cancelled = service.send(group, controller.signal);
+  controller.abort();
+  await assert.rejects(cancelled, {code:'WHATSAPP_NOT_READY'});
+  const pending = service.send({number, message});
+  client.emit('pairing_required');
+  await assert.rejects(pending, {code:'WHATSAPP_NOT_READY'});
+  client.emit('ready');
+  assert.equal(sent.length, 0);
+});
 
 test('requiere una clave fuerte al arrancar y autentica todas las rutas antes de actuar', async t => {
   for (const apiKey of [undefined, '', 'débil']) assert.throws(() => createServer({apiKey}), /INVALID_API_KEY_CONFIG/);
