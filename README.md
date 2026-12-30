@@ -4,7 +4,21 @@ Servicio HTTP de Node.js que envía texto desde una cuenta vinculada. Permite co
 
 [whatsapp-web.js](https://github.com/wwebjs/whatsapp-web.js) es un cliente no oficial que usa WhatsApp Web. El proyecto advierte sobre el riesgo de bloqueo de la cuenta. Los cambios de WhatsApp Web también pueden interrumpir el servicio. Usa una cuenta autorizada y escribe solo a destinatarios que acepten los mensajes.
 
-## Inicio
+## Producción en Hostinger y Postman
+
+Importa [WhatsApp.postman_collection.json](postman/WhatsApp.postman_collection.json) en Postman. La colección apunta a `https://talentouniversal.online`. Configura las variables `apiKey` y `qrKey` como valores privados y no exportes secretos. Consulta cada petición por separado.
+
+1. **Estado de WhatsApp** consulta `GET /v1/status` con `apiKey`. Si devuelve `ready`, continúa con el paso 3.
+2. **Vincular por QR** llama a `GET /v1/qr` con `qrKey` en la cabecera `X-API-Key`. Escanea el PNG de la respuesta en WhatsApp → Dispositivos vinculados → Vincular un dispositivo. Si caduca, pulsa **Send** de nuevo. El código se renueva cada 30 segundos. Un `409 ALREADY_LINKED` indica que ya se vinculó. Espera a que el estado sea `ready`. No guardes el QR en ejemplos ni compartas el historial de esta petición.
+3. **Ver mis grupos** usa `GET /v1/groups`. Elige el grupo por nombre y copia su `id` completo a `groupId`. Revisa que `readOnly` sea `false`.
+4. **Enviar al grupo** requiere `sendTo` con el valor literal `groupId`, el ID en `groupId` y el texto en `message`. **Enviar a un número** requiere `sendTo` con el valor literal `number` y el número en `number`. Para los dos envíos usa `apiKey`. Pulsa **Send** solo en la petición elegida. Vacía `sendTo` después.
+5. Para repetir una misma petición de forma controlada, fija `idempotencyKey` antes del primer envío y conserva el valor para el reintento. Si se deja vacía, la colección importable crea una clave diferente al pulsar **Send**.
+
+El modo servidor usa [Baileys](https://baileys.wiki/introduction), un cliente no oficial que se conecta mediante WebSocket saliente. Existe riesgo de bloqueo y de incompatibilidad con cambios de WhatsApp. Emplea una conexión por perfil y una instancia por dominio. Se requiere Node.js 22.13 o posterior con `node:sqlite`, almacenamiento privado persistente en `~/.whatsapp-api/session.sqlite` y HTTPS. La sesión del servidor se vincula por separado de la del Mac. La clave de vinculación nunca permite enviar mensajes. Al desvincular el dispositivo desde el teléfono hay que repetir el paso 2.
+
+Configura la aplicación con la entrada `src/server.js`, compilación `npm run build`, arranque `npm start` y el puerto asignado por el alojamiento. La variable de entorno `WA_KEY_HASHES` activa el modo servidor. Debe contener dos valores SHA-256 hexadecimales en minúsculas separados por un punto, primero el de `apiKey` y después el de `qrKey`. Genera cada clave con 32 bytes aleatorios en hexadecimal y calcula el hash sobre su texto sin salto de línea. Nunca coloques las claves ni el perfil en Git. El alojamiento puede reiniciar el proceso y no garantiza la continuidad de la conexión. Comprueba el estado tras cada despliegue. Si el almacenamiento no persiste, vuelve a vincular el dispositivo.
+
+## Inicio local en el Mac
 
 Requiere Node.js 22.13 o posterior, npm, Chrome o Chromium y almacenamiento persistente. En macOS puedes abrir **Iniciar WhatsApp.command** con doble clic. El lanzador instala las dependencias si faltan y abre una terminal con espacio para el QR. Si prefieres la línea de comandos, ejecuta desde la raíz del repositorio en una terminal privada.
 
@@ -16,7 +30,7 @@ npm start
 
 - `npm run setup` genera una clave aleatoria de 32 bytes en `.env`, con permisos `0600`. Si el archivo ya existe, lo conserva. En ese caso, configura `API_KEY` con una clave exclusiva de 32 a 128 caracteres alfanuméricos o `._~-`. El puerto predeterminado es `3100`.
 - En macOS se detecta Google Chrome en Aplicaciones. Si ya está instalado, puedes usar `PUPPETEER_SKIP_DOWNLOAD=true npm ci`. En otro entorno puedes definir `CHROME_PATH` con la ruta absoluta del ejecutable o dejar que Puppeteer instale su navegador.
-- Escanea el QR que aparece en la terminal desde **WhatsApp → Dispositivos vinculados → Vincular un dispositivo**. Espera a que indique que está listo. El QR solo se muestra en una terminal interactiva.
+- Escanea el QR que aparece en la terminal desde **WhatsApp → Dispositivos vinculados → Vincular un dispositivo**. Espera a que indique que está listo. En modo local el QR solo se muestra en una terminal interactiva.
 - Mantén el proceso activo. La sesión se guarda en `.wwebjs_auth/` y se reutiliza al reiniciar. Para revocar el acceso, desvincula el dispositivo en WhatsApp. Si la sesión queda desconectada, reinicia el servicio con `npm start`.
 
 ## Cómo obtener el ID de un grupo existente
@@ -88,7 +102,7 @@ La cabecera opcional `Idempotency-Key` acepta entre 8 y 128 caracteres alfanumé
 
 ## Operación y privacidad
 
-El servidor escucha en `127.0.0.1`. Para acceso remoto usa un proxy inverso HTTPS con control de acceso y límites de tráfico en el mismo host. Mantén una sola instancia por perfil. El alojamiento debe permitir un proceso Node.js persistente y ejecutar Chrome con su aislamiento activo. El perfil y la clave permiten acceder a la cuenta o enviar mensajes. Mantén privados `.env`, `.wwebjs_auth/` y el QR. No pongas la clave en URLs, código del navegador ni colecciones compartidas.
+El modo local escucha en `127.0.0.1` y usa Chrome. En modo servidor usa un proxy HTTPS con control de acceso y límites de tráfico. Mantén privados `.env`, `.wwebjs_auth/`, `~/.whatsapp-api/` y el QR. No pongas claves en URLs, código del navegador ni colecciones compartidas.
 
 ## Pruebas y contrato
 
@@ -97,8 +111,9 @@ El [contrato OpenAPI](docs/openapi.json) describe las rutas. La [colección de P
 ```sh
 npm run build
 npm test
-npm audit
+npm audit --omit=dev --omit=optional
 npm run test:postman
+npm run test:postman -- postman/WhatsApp.postman_collection.json
 ```
 
 Las pruebas HTTP y de Postman usan un cliente simulado y puertos locales efímeros. La última requiere Postman CLI. Ninguna utiliza tu sesión. El proyecto usa `LocalAuth`, omite las dependencias opcionales de `RemoteAuth` y fija Puppeteer 26.3.0 para evitar dependencias vulnerables. Al actualizar WhatsApp Web o Puppeteer, comprueba la vinculación y el cierre de Chrome además de las pruebas simuladas.

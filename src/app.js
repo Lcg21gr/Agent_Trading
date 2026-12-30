@@ -31,11 +31,18 @@ function sendOnce(service) {
   };
 }
 
-export function createServer({apiKey, service}) {
-  if (typeof apiKey !== 'string' || !/^[A-Za-z0-9._~-]{32,128}$/.test(apiKey)) {
+export function createServer({apiKey, keyHashes, service}) {
+  let expected;
+  let pairing;
+  if (keyHashes !== undefined) {
+    if (!/^[a-f0-9]{64}\.[a-f0-9]{64}$/.test(keyHashes)) throw new Error('INVALID_KEY_HASHES');
+    [expected, pairing] = keyHashes.split('.').map(value => Buffer.from(value, 'hex'));
+    if (timingSafeEqual(expected, pairing)) throw new Error('DUPLICATE_KEYS');
+  } else if (typeof apiKey === 'string' && /^[A-Za-z0-9._~-]{32,128}$/.test(apiKey)) {
+    expected = digest(apiKey);
+  } else {
     throw new Error('INVALID_API_KEY_CONFIG');
   }
-  const expected = digest(apiKey);
   const send = sendOnce(service);
   const requests = [];
 
@@ -49,8 +56,10 @@ export function createServer({apiKey, service}) {
       res.end(JSON.stringify(response));
     }
     try {
-      requireValue(req.headersDistinct['x-api-key']?.length === 1
-        && timingSafeEqual(digest(req.headers['x-api-key']), expected), 'UNAUTHORIZED', 401);
+      const isPairing = req.method === 'GET' && req.url === '/v1/qr';
+      const requiredKey = isPairing ? pairing : expected;
+      requireValue(requiredKey && req.headersDistinct['x-api-key']?.length === 1
+        && timingSafeEqual(digest(req.headers['x-api-key']), requiredKey), 'UNAUTHORIZED', 401);
 
       const now = Date.now();
       while (requests.length && now - requests[0] >= 60000) requests.shift();
@@ -60,6 +69,16 @@ export function createServer({apiKey, service}) {
       }
       requests.push(now);
 
+      if (isPairing) {
+        const image = await service.pairingImage();
+        if (res.destroyed) return;
+        res.writeHead(200, {
+          'Content-Type': 'image/png', 'Cache-Control': 'private, no-store, max-age=0',
+          'Content-Disposition': 'inline', 'X-Content-Type-Options': 'nosniff',
+          'X-Robots-Tag': 'noindex, noarchive', 'Vary': 'X-API-Key'
+        });
+        return res.end(image);
+      }
       if (req.method === 'GET' && req.url === '/v1/status') return reply(200, {status: service.status});
       if (req.method === 'GET' && req.url === '/v1/groups') return reply(200, await service.groups());
       if (req.method === 'POST' && req.url === '/v1/messages') {

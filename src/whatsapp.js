@@ -1,5 +1,7 @@
 import {ApiError, requireValue} from './errors.js';
 import {groupIdPattern} from './validation.js';
+import QRCode from 'qrcode';
+import {setTimeout as delay} from 'node:timers/promises';
 
 // Según la versión de WhatsApp Web, el identificador puede llegar como $1.
 function serialized(id) {
@@ -35,14 +37,37 @@ async function callWithTimeout(run, timeout, sending = false) {
 
 export class WhatsAppService {
   status = 'starting';
+  #qr;
 
   constructor(client, timeout = 30000) {
     this.client = client;
     this.timeout = timeout;
-    client.on('qr', () => { this.status = 'qr_required'; });
+    client.on('pairing_required', () => { this.status = 'qr_required'; });
+    client.on('qr', value => {
+      this.status = 'qr_required';
+      this.#qr = {value, expires: Date.now() + 30000};
+    });
     for (const event of ['authenticated', 'ready', 'auth_failure', 'disconnected']) {
-      client.on(event, () => { this.status = event; });
+      client.on(event, () => {
+        this.#qr = undefined;
+        this.status = event;
+      });
     }
+  }
+
+  async pairingImage() {
+    const until = Date.now() + 12000;
+    while (Date.now() < until) {
+      requireValue(!['authenticated', 'ready'].includes(this.status), 'ALREADY_LINKED', 409);
+      const current = this.#qr;
+      if (current && current.expires > Date.now() + 3000) {
+        const png = await QRCode.toBuffer(current.value, {type: 'png', width: 480, margin: 4});
+        if (this.#qr === current) return png;
+      }
+      this.client.requestPairing?.();
+      await delay(200);
+    }
+    throw new ApiError('QR_NOT_AVAILABLE', 503);
   }
 
   assertReady() {
@@ -70,7 +95,7 @@ export class WhatsAppService {
       const id = await lookup(() => this.client.getNumberId(number));
       requireValue(id, 'NUMBER_NOT_REGISTERED', 404);
       destination = serialized(id);
-      requireValue(/^[0-9]+@(c\.us|lid)$/.test(destination), 'WHATSAPP_INVALID_ID', 502);
+      requireValue(/^[0-9]+@(c\.us|lid|s\.whatsapp\.net)$/.test(destination), 'WHATSAPP_INVALID_ID', 502);
     }
     this.assertReady();
     const sent = await callWithTimeout(() => this.client.sendMessage(destination, message, {

@@ -1,9 +1,11 @@
+import {createHash} from 'node:crypto';
 import {EventEmitter, once} from 'node:events';
 import {createServer} from '../../src/app.js';
 import {WhatsAppService} from '../../src/whatsapp.js';
 
 export const groupId = '120363123456789012@g.us';
 export const number = '573001234567';
+export const testQrKey = 'qr-test-only-'.repeat(4);
 export const testKey = 'test-only-'.repeat(4);
 
 export async function session({ready = true, timeout = 1000} = {}) {
@@ -26,7 +28,8 @@ export async function session({ready = true, timeout = 1000} = {}) {
   });
   const service = new WhatsAppService(client, timeout);
   if (ready) client.emit('ready');
-  const server = createServer({apiKey: testKey, service});
+  const keyHashes = [testKey, testQrKey].map(key => createHash('sha256').update(key).digest('hex')).join('.');
+  const server = createServer({keyHashes, service});
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   const baseUrl = 'http://127.0.0.1:' + server.address().port;

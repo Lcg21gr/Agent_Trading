@@ -3,6 +3,8 @@ description: Una cuenta vinculada por QR. Solo texto. El cliente de WhatsApp Web
 variables:
   baseUrl: http://127.0.0.1:3100
   apiKey: ""
+  qrKey: ""
+  requestQr: "false"
   number: ""
   groupId: ""
   message: ""
